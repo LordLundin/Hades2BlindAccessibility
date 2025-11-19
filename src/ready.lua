@@ -42,48 +42,73 @@ local function setupData()
 end
 
 OnControlPressed { "Inventory", function(triggerArgs)
-	OnInventoryPress()
+	if OnInventoryPress then
+		OnInventoryPress()
+	end
 end }
 
 modutil.mod.Path.Wrap("InventoryScreenDisplayCategory", function(baseFunc, screen, categoryIndex, args)
 	local ret = baseFunc(screen, categoryIndex, args)
-	wrap_InventoryScreenDisplayCategory(screen, categoryIndex, args)
+	if wrap_InventoryScreenDisplayCategory then
+		wrap_InventoryScreenDisplayCategory(screen, categoryIndex, args)
+	end
 	return ret
 end)
 
 modutil.mod.Path.Wrap("ExitDoorUnlockedPresentation", function(baseFunc, exitDoor)
 	local ret = baseFunc(exitDoor)
-	OnExitDoorUnlocked()
+	if OnExitDoorUnlocked then
+		OnExitDoorUnlocked()
+	end
 	return ret
 end)
 
 OnControlPressed { "Codex", function(triggerArgs)
-	OnCodexPress()
-
+	if OnCodexPress then
+		OnCodexPress()
+	end
 end }
 
 OnControlPressed { "AdvancedTooltip", function(triggerArgs)
-	OnAdvancedTooltipPress()
+	if OnAdvancedTooltipPress then
+		OnAdvancedTooltipPress()
+	end
 end }
 
--- Manual reload trigger (use Reroll key to reload the mod)
-OnControlPressed { "Reroll", function(triggerArgs)
-	rom.log.info("Manual reload triggered")
-	import 'reload.lua'
-	import 'screendata.lua'
-	rom.tolk.output("Mod reloaded", true)
+-- Manual reload trigger (use ItemPin/Forget-Me-Not key during gameplay to reload the mod)
+OnControlPressed { "ItemPin", function(triggerArgs)
+	-- Only reload if not in a menu screen
+	if not AreScreensActive() then
+		rom.log.info("Manual reload triggered")
+		import 'reload.lua'
+		import 'screendata.lua'
+		rom.tolk.output("Mod reloaded", true)
+	end
 end }
 
 modutil.mod.Path.Wrap("TraitTrayScreenShowCategory", function(baseFunc, screen, categoryIndex, args)
-	return wrap_TraitTrayScreenShowCategory(baseFunc, screen, categoryIndex, args)
+	if wrap_TraitTrayScreenShowCategory then
+		return wrap_TraitTrayScreenShowCategory(baseFunc, screen, categoryIndex, args)
+	else
+		return baseFunc(screen, categoryIndex, args)
+	end
 end)
 
 modutil.mod.Path.Wrap("GetDisplayName", function(baseFunc, args)
-	return wrap_GetDisplayName(baseFunc, args)
+	if wrap_GetDisplayName then
+		return wrap_GetDisplayName(baseFunc, args)
+	else
+		return baseFunc(args)
+	end
 end)
 
 modutil.mod.Path.Override("SpawnStoreItemInWorld", function(itemData, kitId)
-	return override_SpawnStoreItemInWorld(itemData, kitId)
+	if override_SpawnStoreItemInWorld then
+		return override_SpawnStoreItemInWorld(itemData, kitId)
+	else
+		-- Fallback to default behavior if override not loaded yet
+		return nil
+	end
 end)
 
 --arcana menu button speaking
@@ -96,12 +121,18 @@ end)
 
 modutil.mod.Path.Context.Wrap("UpdateMetaUpgradeCard", function(screen, row, column)
 	modutil.mod.Path.Wrap("CreateTextBox", function(baseFunc, args, ...)
-		return wrap_UpdateMetaUpgradeCardCreateTextBox(baseFunc, screen, row, column, args)
+		if wrap_UpdateMetaUpgradeCardCreateTextBox then
+			return wrap_UpdateMetaUpgradeCardCreateTextBox(baseFunc, screen, row, column, args)
+		else
+			return baseFunc(args, ...)
+		end
 	end)
 end)
 
 modutil.mod.Path.Wrap("UpdateMetaUpgradeCard", function(baseFunc, screen, row, column)
-	wrap_UpdateMetaUpgradeCard(screen, row, column)
+	if wrap_UpdateMetaUpgradeCard then
+		wrap_UpdateMetaUpgradeCard(screen, row, column)
+	end
 	return baseFunc(screen, row, column)
 end)
 
@@ -226,7 +257,11 @@ modutil.mod.Path.Override("HecateHideAndSeekExit", function(source, args)
 end)
 
 modutil.mod.Path.Wrap("UseableOff", function(baseFunc, args)
-	return wrap_UseableOff(baseFunc, args)
+	if wrap_UseableOff then
+		return wrap_UseableOff(baseFunc, args)
+	else
+		return baseFunc(args)
+	end
 end)
 
 modutil.mod.Path.Override("ExorcismSequence", function(source, exorcismData, args, user )
