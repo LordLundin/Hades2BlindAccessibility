@@ -66,6 +66,14 @@ OnControlPressed { "AdvancedTooltip", function(triggerArgs)
 	OnAdvancedTooltipPress()
 end }
 
+-- Manual reload trigger (use Reroll key to reload the mod)
+OnControlPressed { "Reroll", function(triggerArgs)
+	rom.log.info("Manual reload triggered")
+	import 'reload.lua'
+	import 'screendata.lua'
+	rom.tolk.output("Mod reloaded", true)
+end }
+
 modutil.mod.Path.Wrap("TraitTrayScreenShowCategory", function(baseFunc, screen, categoryIndex, args)
 	return wrap_TraitTrayScreenShowCategory(baseFunc, screen, categoryIndex, args)
 end)
