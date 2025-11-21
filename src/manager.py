@@ -8,6 +8,8 @@ Provides true 3D positioning of both mono and stereo sources with HRTF processin
 
 import os
 import logging
+import threading
+import time
 from typing import Dict, List, Optional, Tuple, Any
 from dataclasses import dataclass
 from enum import Enum
@@ -21,6 +23,14 @@ except ImportError:
     FMOD_AVAILABLE = False
     pyfmodex = None
     MODE = None
+
+try:
+    from pycaw.pycaw import AudioUtilities
+
+    PYCAW_AVAILABLE = True
+except ImportError:
+    PYCAW_AVAILABLE = False
+    AudioUtilities = None
 
 logger = logging.getLogger(__name__)
 
@@ -74,9 +84,75 @@ class FMODAudioManager:
         self.listener_up = (0.0, 1.0, 0.0)
         self.master_volume = 1.0
         self.is_paused = False
+        self.update_thread = None
+        self.running = False
 
         logger.info("Initializing FMOD Audio Manager")
         self._initialize_system()
+
+        # Start background update thread
+        self._start_update_thread()
+
+        # Sync with Hades 2 volume if available
+        self._sync_volume_with_game()
+
+    def _get_hades_volume(self) -> Optional[float]:
+        """Get the current Windows volume for Hades 2 process."""
+        if not PYCAW_AVAILABLE:
+            logger.warning("pycaw not available - cannot read game volume")
+            return None
+
+        try:
+            sessions = AudioUtilities.GetAllSessions()
+            for session in sessions:
+                if session.Process and session.Process.name() == "Hades2.exe":
+                    volume = session.SimpleAudioVolume
+                    game_volume = volume.GetMasterVolume()
+                    logger.info(f"Found Hades 2 volume: {game_volume:.2f}")
+                    return game_volume
+            logger.warning("Hades 2 process not found in audio sessions")
+            return None
+        except Exception as e:
+            logger.error(f"Failed to get Hades 2 volume: {e}")
+            return None
+
+    def _set_own_windows_volume(self, volume: float) -> bool:
+        """Set this process's Windows application volume."""
+        if not PYCAW_AVAILABLE:
+            return False
+
+        try:
+            import os
+            my_pid = os.getpid()
+            sessions = AudioUtilities.GetAllSessions()
+
+            for session in sessions:
+                if session.Process and session.ProcessId == my_pid:
+                    session_volume = session.SimpleAudioVolume
+                    session_volume.SetMasterVolume(volume, None)
+                    logger.info(f"Set h2a_audio_manager Windows volume to {volume:.2f}")
+                    return True
+
+            logger.warning(f"Could not find own process (PID {my_pid}) in audio sessions")
+            return False
+        except Exception as e:
+            logger.error(f"Failed to set own Windows volume: {e}")
+            return False
+
+    def _sync_volume_with_game(self) -> None:
+        """Sync audio manager volume with Hades 2 game volume."""
+        game_volume = self._get_hades_volume()
+        if game_volume is not None:
+            # Set both internal master volume and Windows application volume
+            self.set_master_volume(game_volume)
+            self._set_own_windows_volume(game_volume)
+            logger.info(f"Synced audio manager volume with game: {game_volume:.2f}")
+        else:
+            # Default to 10% if we can't read game volume
+            default_volume = 0.1
+            self.set_master_volume(default_volume)
+            self._set_own_windows_volume(default_volume)
+            logger.info(f"Using default volume: {default_volume:.2f}")
 
     def _initialize_system(self) -> None:
         """Initialize the FMOD system."""
@@ -94,13 +170,13 @@ class FMODAudioManager:
             except Exception as e:
                 logger.warning(f"Could not enumerate drivers: {e}")
 
-            # Set output to WASAPI (Windows Audio Session API) for better compatibility
+            # Set output type for better compatibility
             try:
                 from pyfmodex.enums import OUTPUTTYPE
-                self.system.output = OUTPUTTYPE.WASAPI
-                logger.info("Set FMOD output to WASAPI")
+                self.system.output = OUTPUTTYPE.AUTODETECT
+                logger.info("Set FMOD output to AUTODETECT")
             except Exception as e:
-                logger.warning(f"Could not set WASAPI output: {e}, using default")
+                logger.warning(f"Could not set output: {e}, using default")
 
             # Set the audio driver before initialization
             try:
@@ -235,18 +311,14 @@ class FMODAudioManager:
         try:
             # Create FMOD sound with appropriate flags
             mode = MODE.THREED if is_3d else MODE.TWOD
-            mode |= (
-                MODE.LOOP_NORMAL
-            )  # Enable looping by default - we'll control it per playback
+            mode |= MODE.LOOP_NORMAL  # Enable looping capability
 
             # Use linear rolloff for 3D sounds - reaches silence at max_distance
             if is_3d:
                 mode |= MODE.THREED_LINEARROLLOFF
 
             if not preload:
-                mode |= (
-                    MODE.CREATESTREAM
-                )  # Stream from disk instead of loading to memory
+                mode |= MODE.CREATESTREAM  # Stream from disk instead of loading to memory
 
             sound = self.system.create_sound(filename, mode=mode)
 
@@ -359,10 +431,8 @@ class FMODAudioManager:
                 AudioSourceState.PAUSED if self.is_paused else AudioSourceState.PLAYING
             )
 
-            # Update 3D calculations
-            self.system.update()
-
             logger.info(f"Playing '{source_id}' at ({x}, {y}, {z}) [vol: {volume}]")
+            logger.debug(f"Channel stored for '{source_id}': {source.channel} (type: {type(source.channel)})")
             return True
 
         except Exception as e:
@@ -498,18 +568,28 @@ class FMODAudioManager:
             logger.warning(f"Cannot set pan on 3D sound '{source_id}'")
             return False
 
+        logger.info(f"PAN check for '{source_id}': channel={source.channel}, state={source.state}, type={type(source.channel)}")
         if not source.channel:
-            logger.warning(f"Audio source '{source_id}' not playing")
+            logger.warning(f"Audio source '{source_id}' not playing (channel is None)")
             return False
 
         try:
             # Clamp pan to valid range
             pan = max(-1.0, min(1.0, pan))
-            source.channel.pan = pan
-            logger.debug(f"Set pan of '{source_id}' to {pan}")
+
+            # Log before setting
+            logger.info(f"About to set pan on channel {source.channel} to {pan}")
+
+            # Set the pan using the correct method
+            source.channel.set_pan(pan)
+            logger.info(f"Called set_pan({pan}) on channel")
+
+            logger.info(f"Set pan of '{source_id}' to {pan}")
             return True
         except Exception as e:
             logger.error(f"Failed to set pan for '{source_id}': {e}")
+            import traceback
+            logger.error(traceback.format_exc())
             return False
 
     def update_source_position(
@@ -649,9 +729,45 @@ class FMODAudioManager:
             except Exception as e:
                 logger.error(f"FMOD update failed: {e}")
 
+    def _start_update_thread(self) -> None:
+        """Start the background thread that continuously updates FMOD."""
+        if self.update_thread and self.update_thread.is_alive():
+            return
+
+        self.running = True
+        self.update_thread = threading.Thread(target=self._update_loop, daemon=True)
+        self.update_thread.start()
+        logger.info("Started FMOD update thread")
+
+    def _update_loop(self) -> None:
+        """Background thread that continuously calls system.update()."""
+        logger.info("Update thread started running")
+        update_count = 0
+        while self.running:
+            if self.system:
+                try:
+                    self.system.update()
+                    update_count += 1
+                    if update_count % 100 == 0:  # Log every second
+                        logger.info(f"Update thread alive: {update_count} updates")
+                except Exception as e:
+                    logger.error(f"Error in update loop: {e}")
+            time.sleep(0.01)  # Update ~100 times per second
+        logger.info(f"Update thread stopping after {update_count} updates")
+
+    def _stop_update_thread(self) -> None:
+        """Stop the background update thread."""
+        self.running = False
+        if self.update_thread:
+            self.update_thread.join(timeout=1.0)
+            logger.info("Stopped FMOD update thread")
+
     def cleanup(self) -> None:
         """Clean up FMOD resources."""
         logger.info("Cleaning up FMOD Audio Manager")
+
+        # Stop the update thread first
+        self._stop_update_thread()
 
         # Stop all audio and release channels
         self.stop_all()

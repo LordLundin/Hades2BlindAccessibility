@@ -7,9 +7,9 @@ AudioManager.__index = AudioManager
 function AudioManager.new()
     local self = setmetatable({}, AudioManager)
 
-    -- Path to manager.py and working directory
+    -- Path to h2a_audio_manager.exe
     self.plugin_root = rom.path.combine(_PLUGIN.plugins_mod_folder_path, "..")
-    self.manager_py = rom.path.combine(self.plugin_root, "src", "manager.py")
+    self.manager_exe = rom.path.combine(self.plugin_root, "h2a_audio_manager.exe")
     self.work_dir = rom.path.combine(self.plugin_root, "src")
     self.log_path = rom.path.combine(self.plugin_root, "audio_debug.log")
 
@@ -23,66 +23,140 @@ function AudioManager.new()
         self.driver = config.AudioDriver
     end
 
-    rom.log.info("AudioManager: Created (manager: " .. self.manager_py .. ", driver: " .. self.driver .. ")")
+    -- Log the actual paths for debugging
+    rom.log.info("AudioManager paths:")
+    rom.log.info("  _PLUGIN.plugins_mod_folder_path: " .. tostring(_PLUGIN.plugins_mod_folder_path))
+    rom.log.info("  plugin_root: " .. tostring(self.plugin_root))
+
+    rom.log.info("AudioManager: Created (manager: " .. self.manager_exe .. ", driver: " .. self.driver .. ")")
 
     return self
 end
 
 function AudioManager:start()
+    rom.log.info("AudioManager:start() - BEGIN")
+
     if self.process then
         rom.log.warning("AudioManager: Already running")
         return false
     end
 
+    -- Log the command we're about to run
+    -- Use cmd /c to properly handle stderr redirection on Windows
+    local cmd = string.format('cmd /c "%s 2> %s"', self.manager_exe, self.log_path)
+    rom.log.info("AudioManager: About to execute command: " .. cmd)
+    rom.log.info("AudioManager: manager_exe exists: " .. tostring(rom.path.exists(self.manager_exe)))
+    rom.log.info("AudioManager: log_path: " .. self.log_path)
+
     -- Start the audio manager process
-    local exe_path = rom.path.combine(self.plugin_root, "h2a_audio_manager.exe")
-    local cmd = string.format('"%s" 2>"%s"', exe_path, self.log_path)
+    rom.log.info("AudioManager: Calling io.popen...")
     self.process = io.popen(cmd, "w")
+    rom.log.info("AudioManager: io.popen returned: " .. tostring(self.process))
 
     if not self.process then
-        rom.log.error("AudioManager: Failed to start process")
+        rom.log.error("AudioManager: Failed to start process - io.popen returned nil")
         return false
     end
+
 
     rom.log.info("AudioManager: Process started (driver " .. self.driver .. ", stderr -> audio_debug.log)")
 
+    -- Test if process is alive by writing a test command
+    rom.log.info("AudioManager: Testing if process is alive...")
+    local write_ok, write_err = pcall(function()
+        self.process:write("TEST\n")
+        self.process:flush()
+    end)
+    if not write_ok then
+        rom.log.error("AudioManager: Process appears dead - write failed: " .. tostring(write_err))
+        self.process = nil
+        return false
+    end
+    rom.log.info("AudioManager: Process appears alive (write succeeded)")
+
     -- Initialize FMOD with specific driver
-    return self:send_command(string.format("INIT 64 %d", self.driver))
+    local init_cmd = string.format("INIT 64 %d", self.driver)
+    rom.log.info("AudioManager: Sending INIT command: " .. init_cmd)
+    local result = self:send_command(init_cmd)
+    rom.log.info("AudioManager: INIT result: " .. tostring(result))
+
+    rom.log.info("AudioManager:start() - END")
+    return result
 end
 
 function AudioManager:send_command(cmd)
+    rom.log.debug("AudioManager:send_command() - BEGIN: " .. cmd)
+
     if not self.process then
-        rom.log.error("AudioManager: No process running")
+        rom.log.error("AudioManager: No process running (process is nil)")
         return false
     end
 
-    -- Send command
-    self.process:write(cmd .. "\n")
-    self.process:flush()
+    -- Send command with error handling
+    rom.log.debug("AudioManager: Writing command to pipe: " .. cmd)
+    local write_success, write_error = pcall(function()
+        self.process:write(cmd .. "\n")
+    end)
 
-    rom.log.debug("AudioManager: Sent command: " .. cmd)
+    if not write_success then
+        rom.log.error("AudioManager: Failed to write command: " .. tostring(write_error))
+        return false
+    end
+
+    rom.log.debug("AudioManager: Flushing pipe...")
+    local flush_success, flush_error = pcall(function()
+        self.process:flush()
+    end)
+
+    if not flush_success then
+        rom.log.error("AudioManager: Failed to flush: " .. tostring(flush_error))
+        return false
+    end
+
+    rom.log.debug("AudioManager: Command sent successfully: " .. cmd)
+    rom.log.debug("AudioManager:send_command() - END")
     return true
 end
 
 function AudioManager:load(source_id, filename, is_3d)
+    rom.log.info("AudioManager:load() - BEGIN")
+    rom.log.info("  source_id: " .. tostring(source_id))
+    rom.log.info("  filename: " .. tostring(filename))
+    rom.log.info("  is_3d: " .. tostring(is_3d))
+
     if is_3d == nil then is_3d = false end
 
     local is_3d_str = is_3d and "true" or "false"
-    return self:send_command("LOAD " .. source_id .. " " .. filename .. " " .. is_3d_str)
+    local command = "LOAD " .. source_id .. " " .. filename .. " " .. is_3d_str
+    rom.log.info("  Full LOAD command: " .. command)
+
+    local result = self:send_command(command)
+    rom.log.info("AudioManager:load() - END, result: " .. tostring(result))
+    return result
 end
 
 function AudioManager:play(source_id, x, y, z, volume, looping)
+    rom.log.info("AudioManager:play() - BEGIN")
+    rom.log.info("  source_id: " .. tostring(source_id))
+
     x = x or 0.0
     y = y or 0.0
     z = z or 0.0
     volume = volume or 1.0
     looping = looping or false
 
+    rom.log.info("  position: " .. string.format("(%.2f, %.2f, %.2f)", x, y, z))
+    rom.log.info("  volume: " .. tostring(volume))
+    rom.log.info("  looping: " .. tostring(looping))
+
     local looping_str = looping and "true" or "false"
-    return self:send_command(
-        string.format("PLAY %s %.2f %.2f %.2f %.2f %s",
-            source_id, x, y, z, volume, looping_str)
-    )
+    local command = string.format("PLAY %s %.2f %.2f %.2f %.2f %s",
+        source_id, x, y, z, volume, looping_str)
+    rom.log.info("  Full PLAY command: " .. command)
+
+    local result = self:send_command(command)
+    rom.log.info("AudioManager:play() - END, result: " .. tostring(result))
+    return result
 end
 
 function AudioManager:play_simple(source_id, volume)
@@ -111,7 +185,11 @@ end
 function AudioManager:set_pan(source_id, pan)
     -- Pan: -1.0 = left, 0.0 = center, 1.0 = right (2D sounds only)
     pan = pan or 0.0
-    return self:send_command(string.format("PAN %s %.2f", source_id, pan))
+    local command = string.format("PAN %s %.2f", source_id, pan)
+    rom.log.info("AudioManager:set_pan() - Sending: " .. command)
+    local result = self:send_command(command)
+    rom.log.info("AudioManager:set_pan() - Result: " .. tostring(result))
+    return result
 end
 
 function AudioManager:set_master_volume(volume)
