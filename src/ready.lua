@@ -86,6 +86,13 @@ OnControlPressed { "ItemPin", function(triggerArgs)
 	end
 end }
 
+-- TEST: Raycast test (use Rarify key during gameplay)
+OnControlPressed { "Rarify", function(triggerArgs)
+	if raycast and raycast.Test then
+		raycast.Test()
+	end
+end }
+
 modutil.mod.Path.Wrap("TraitTrayScreenShowCategory", function(baseFunc, screen, categoryIndex, args)
 	if wrap_TraitTrayScreenShowCategory then
 		return wrap_TraitTrayScreenShowCategory(baseFunc, screen, categoryIndex, args)

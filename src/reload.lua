@@ -5,9 +5,20 @@
 -- this file will be reloaded if it changes during gameplay,
 -- 	so only assign to values or define things here.
 
+-- Create public table for shared state (required by audio module)
+public = public or {}
+
 -- Import the fear module for Fear level announcements
 ---@module 'fear'
 fear = import 'fear.lua'
+
+-- Import audio module for sound playback (creates public.audio)
+---@module 'audio'
+audio = import 'audio.lua'
+
+-- Import raycast module for wall detection experiments
+---@module 'raycast'
+raycast = import 'raycast.lua'
 
 -- Fallback function in case CollapseTableOrderedByKeys doesn't exist
 function CollapseTableOrderedByKeys(tableArg)
