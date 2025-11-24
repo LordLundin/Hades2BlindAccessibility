@@ -6,6 +6,6 @@ return {
   AnnouncePlayerHP = true,  -- Announce player health thresholds
   AnnounceBossHP = true,     -- Announce boss health thresholds
   AnnounceMiniBossHP = true, -- Announce mini-boss/elite health thresholds
-  -- Audio driver selection (0=SteelSeries, 1=NVIDIA, 2=Realtek)
+  -- Audio driver index (0=default/system audio device)
   AudioDriver = 0
 }
