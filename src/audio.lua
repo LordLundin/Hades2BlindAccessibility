@@ -196,6 +196,31 @@ function AudioManager:set_master_volume(volume)
     return self:send_command(string.format("VOLUME %.2f", volume))
 end
 
+function AudioManager:set_listener_position(x, y, z, forward_x, forward_y, forward_z)
+    -- Set listener (player) position and optionally orientation in 3D space
+    -- This is used for 3D spatial audio positioning with HRTF binaural processing
+    x = x or 0.0
+    y = y or 0.0
+    z = z or 0.0
+
+    if forward_x and forward_y and forward_z then
+        -- Include orientation
+        return self:send_command(string.format("LISTENER %.2f %.2f %.2f %.2f %.2f %.2f",
+            x, y, z, forward_x, forward_y, forward_z))
+    else
+        -- Position only
+        return self:send_command(string.format("LISTENER %.2f %.2f %.2f", x, y, z))
+    end
+end
+
+function AudioManager:update_source_position(source_id, x, y, z)
+    -- Update the position of a playing 3D sound source
+    x = x or 0.0
+    y = y or 0.0
+    z = z or 0.0
+    return self:send_command(string.format("UPDATEPOS %s %.2f %.2f %.2f", source_id, x, y, z))
+end
+
 function AudioManager:update()
     return self:send_command("UPDATE")
 end
@@ -256,9 +281,11 @@ init_audio()
 --     public.audio.play_simple("beep", 1.0)                      -- volume = 1.0
 --     public.audio.set_pan("beep", -0.5)                         -- pan left
 --
---   3D Audio (positional sounds):
+--   3D Audio (positional sounds with HRTF binaural processing):
 --     public.audio.load("ambient", "data/sounds/ambient.wav", true)  -- is_3d = true
 --     public.audio.play("ambient", x, y, z, 0.8, true)               -- pos, volume, looping
+--     public.audio.set_listener_position(player_x, player_y, 0)      -- set listener pos
+--     public.audio.update_source_position("ambient", new_x, new_y, 0) -- update sound pos
 --
 --   Pitch/Seek:
 --     public.audio.set_pitch("beep", 1.5)  -- 1.5x pitch (higher)
@@ -344,6 +371,20 @@ public.audio = {
     resume = function()
         if public.audio_manager then
             return public.audio_manager:resume()
+        end
+        return false
+    end,
+
+    set_listener_position = function(...)
+        if public.audio_manager then
+            return public.audio_manager:set_listener_position(...)
+        end
+        return false
+    end,
+
+    update_source_position = function(...)
+        if public.audio_manager then
+            return public.audio_manager:update_source_position(...)
         end
         return false
     end,

@@ -1041,6 +1041,56 @@ def main():
                         else:
                             print(f"ERROR STATUS_FAILED {source_id} not_found", flush=True)
 
+                elif cmd == "LISTENER":
+                    if not manager:
+                        print("ERROR NOT_INITIALIZED", flush=True)
+                        continue
+
+                    # LISTENER <x> <y> <z> [fx] [fy] [fz] [ux] [uy] [uz]
+                    # Sets listener position and optionally orientation
+                    if len(parts) < 4:
+                        print("ERROR INVALID_ARGS missing x y z", flush=True)
+                        continue
+
+                    x = float(parts[1])
+                    y = float(parts[2])
+                    z = float(parts[3])
+
+                    manager.set_listener_position(x, y, z)
+
+                    # Optional orientation parameters
+                    if len(parts) >= 7:
+                        fx = float(parts[4])
+                        fy = float(parts[5])
+                        fz = float(parts[6])
+                        ux = float(parts[7]) if len(parts) > 7 else 0.0
+                        uy = float(parts[8]) if len(parts) > 8 else 1.0
+                        uz = float(parts[9]) if len(parts) > 9 else 0.0
+                        manager.set_listener_orientation(fx, fy, fz, ux, uy, uz)
+                        print(f"OK LISTENER pos=({x:.2f},{y:.2f},{z:.2f}) fwd=({fx:.2f},{fy:.2f},{fz:.2f})", flush=True)
+                    else:
+                        print(f"OK LISTENER pos=({x:.2f},{y:.2f},{z:.2f})", flush=True)
+
+                elif cmd == "UPDATEPOS":
+                    if not manager:
+                        print("ERROR NOT_INITIALIZED", flush=True)
+                        continue
+
+                    # UPDATEPOS <source_id> <x> <y> <z>
+                    if len(parts) < 5:
+                        print("ERROR INVALID_ARGS missing source_id x y z", flush=True)
+                        continue
+
+                    source_id = parts[1]
+                    x = float(parts[2])
+                    y = float(parts[3])
+                    z = float(parts[4])
+
+                    if manager.update_source_position(source_id, x, y, z):
+                        print(f"OK UPDATEPOS {source_id} ({x:.2f},{y:.2f},{z:.2f})", flush=True)
+                    else:
+                        print(f"ERROR UPDATEPOS_FAILED {source_id} not_found_or_not_3d", flush=True)
+
                 elif cmd == "DEBUG":
                     # DEBUG <on|off> - toggle debug logging
                     if len(parts) > 1:
