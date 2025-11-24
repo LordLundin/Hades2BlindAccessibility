@@ -4,3 +4,5 @@ build/
 # Claude Code development files
 .claude/
 CLAUDE.md
+audio_debug.log
+src/debug.lua
