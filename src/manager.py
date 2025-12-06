@@ -228,10 +228,82 @@ class FMODAudioManager:
         listener = self.system.listener(0)
         listener.position = [0.0, 0.0, 0.0]
         listener.velocity = [0.0, 0.0, 0.0]
-        listener.forward = [0.0, 0.0, 1.0]  # Looking forward (positive Z)
-        listener.up = [0.0, 1.0, 0.0]  # Up is positive Y
+        # Use set_orientation to set forward/up atomically (avoids INVALID VECTOR)
+        # Forward: positive Z, Up: positive Y (perpendicular)
+        listener.set_orientation([0.0, 0.0, 1.0], [0.0, 1.0, 0.0])
 
         logger.info("3D audio settings configured with HRTF and listener setup")
+
+    def _reset_listener_to_defaults(self) -> None:
+        """Reset listener to safe default values after an error."""
+        try:
+            self.listener_position = (0.0, 0.0, 0.0)
+            self.listener_forward = (0.0, 0.0, 1.0)
+            self.listener_up = (0.0, 1.0, 0.0)
+
+            if self.system:
+                listener = self.system.listener(0)
+                listener.position = [0.0, 0.0, 0.0]
+                listener.velocity = [0.0, 0.0, 0.0]
+                # Use set_orientation to set forward/up atomically (avoids INVALID VECTOR)
+                listener.set_orientation([0.0, 0.0, 1.0], [0.0, 1.0, 0.0])
+                self.system.update()
+                logger.info("Listener reset to default values")
+        except Exception as e:
+            logger.error(f"Failed to reset listener: {e}")
+
+    def reset(self) -> bool:
+        """
+        Reset the audio system - full FMOD reinitialization.
+        Used to recover from error states like INVALID VECTOR.
+        """
+        logger.info("Resetting audio system (full reinit)...")
+
+        # Stop update thread first
+        self._stop_update_thread()
+
+        # Stop all playing sounds and release them
+        for source_id in list(self.sources.keys()):
+            try:
+                self.stop_sound(source_id)
+            except Exception as e:
+                logger.warning(f"Failed to stop {source_id} during reset: {e}")
+
+        # Release all sounds
+        for source in self.sources.values():
+            if source.sound:
+                try:
+                    source.sound.release()
+                except Exception as e:
+                    logger.warning(f"Failed to release sound during reset: {e}")
+
+        self.sources.clear()
+
+        # Close and release the FMOD system completely
+        if self.system:
+            try:
+                self.system.close()
+                self.system.release()
+                logger.info("FMOD system closed for reset")
+            except Exception as e:
+                logger.warning(f"Error closing FMOD during reset: {e}")
+            self.system = None
+
+        # Reset listener state
+        self.listener_position = (0.0, 0.0, 0.0)
+        self.listener_forward = (0.0, 0.0, 1.0)
+        self.listener_up = (0.0, 1.0, 0.0)
+
+        # Reinitialize FMOD from scratch
+        try:
+            self._initialize_system()
+            self._start_update_thread()
+            self._sync_volume_with_game()
+            logger.info("Audio system reset complete - FMOD reinitialized")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to reinitialize FMOD during reset: {e}")
+            return False
 
     def set_listener_position(self, x: float, y: float, z: float) -> None:
         """Update the listener (player) position in 3D space."""
@@ -243,11 +315,12 @@ class FMODAudioManager:
                 listener = self.system.listener(0)
                 listener.position = [x, y, z]
                 listener.velocity = [0.0, 0.0, 0.0]  # No velocity for now
-                listener.forward = list(self.listener_forward)
-                listener.up = list(self.listener_up)
+                # Use set_orientation to set forward/up atomically (avoids INVALID VECTOR)
+                listener.set_orientation(list(self.listener_forward), list(self.listener_up))
                 self.system.update()  # Apply changes immediately
                 logger.debug(f"FMOD listener position updated: ({x}, {y}, {z})")
             except Exception as e:
+                # Log error but continue - user can press Rarify key to do full reset
                 logger.error(f"Failed to update FMOD listener position: {e}")
 
         logger.debug(f"Listener position updated: ({x}, {y}, {z})")
@@ -258,8 +331,8 @@ class FMODAudioManager:
         forward_y: float,
         forward_z: float,
         up_x: float = 0.0,
-        up_y: float = 1.0,
-        up_z: float = 0.0,
+        up_y: float = 0.0,
+        up_z: float = 1.0,
     ) -> None:
         """Update the listener orientation (which way player is facing)."""
         self.listener_forward = (forward_x, forward_y, forward_z)
@@ -271,11 +344,12 @@ class FMODAudioManager:
                 listener = self.system.listener(0)
                 listener.position = list(self.listener_position)
                 listener.velocity = [0.0, 0.0, 0.0]  # No velocity for now
-                listener.forward = list(self.listener_forward)
-                listener.up = list(self.listener_up)
+                # Use set_orientation to set forward/up atomically (avoids INVALID VECTOR)
+                listener.set_orientation(list(self.listener_forward), list(self.listener_up))
                 self.system.update()  # Apply changes immediately
                 logger.debug("FMOD listener orientation updated")
             except Exception as e:
+                # Log error but continue - user can press Rarify key to do full reset
                 logger.error(f"Failed to update FMOD listener orientation: {e}")
 
         logger.debug(
@@ -358,6 +432,7 @@ class FMODAudioManager:
         looping: bool = False,
         min_distance: float = 1.0,
         max_distance: float = 20.0,
+        bypass_master_volume: bool = False,
     ) -> bool:
         """
         Play a loaded sound at specified 3D position.
@@ -367,6 +442,7 @@ class FMODAudioManager:
             x, y, z: 3D position to play sound at
             volume: Playback volume (0.0 to 1.0)
             looping: Whether to loop the sound
+            bypass_master_volume: If True, ignore master volume scaling
 
         Returns:
             True if playback started successfully, False otherwise
@@ -402,7 +478,10 @@ class FMODAudioManager:
                 return False
 
             # Configure channel
-            channel.volume = volume * self.master_volume
+            if bypass_master_volume:
+                channel.volume = volume
+            else:
+                channel.volume = volume * self.master_volume
 
             # Set looping via channel loop count
             if looping:
@@ -607,12 +686,113 @@ class FMODAudioManager:
             source.channel.position = [x, y, z]
             source.position = (x, y, z)
             # Don't call system.update() here - let caller batch updates
-            
+
             logger.debug(f"Updated '{source_id}' position to ({x}, {y}, {z})")
             return True
 
         except Exception as e:
             logger.error(f"Failed to update position for '{source_id}': {e}")
+            return False
+
+    def set_source_distance(
+        self, source_id: str, min_distance: float, max_distance: float
+    ) -> bool:
+        """
+        Set the 3D distance parameters for a playing sound.
+
+        Args:
+            source_id: ID of the sound source
+            min_distance: Distance at which sound is at full volume
+            max_distance: Distance at which sound reaches minimum volume (silence for linear rolloff)
+
+        Returns:
+            True if successful, False otherwise
+        """
+        if source_id not in self.sources:
+            logger.warning(f"Audio source '{source_id}' not found")
+            return False
+
+        source = self.sources[source_id]
+        if not source.is_3d:
+            logger.warning(f"Cannot set distance on 2D sound '{source_id}'")
+            return False
+
+        if not source.channel:
+            logger.warning(f"Audio source '{source_id}' not playing")
+            return False
+
+        try:
+            source.channel.min_distance = min_distance
+            source.channel.max_distance = max_distance
+            logger.info(f"Set distance of '{source_id}' to {min_distance}-{max_distance}")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to set distance for '{source_id}': {e}")
+            return False
+
+    def set_source_rolloff(self, source_id: str, rolloff_mode: str) -> bool:
+        """
+        Set the rolloff mode for a 3D sound.
+
+        Args:
+            source_id: ID of the sound source
+            rolloff_mode: One of: linear, logarithmic, linearsquared, inverse, inversetapered
+
+        Returns:
+            True if successful, False otherwise
+        """
+        if source_id not in self.sources:
+            logger.warning(f"Audio source '{source_id}' not found")
+            return False
+
+        source = self.sources[source_id]
+        if not source.is_3d:
+            logger.warning(f"Cannot set rolloff on 2D sound '{source_id}'")
+            return False
+
+        if not source.channel:
+            logger.warning(f"Audio source '{source_id}' not playing")
+            return False
+
+        try:
+            # Get current mode and modify the rolloff part
+            from pyfmodex.flags import MODE as FMOD_MODE
+
+            # Map rolloff mode string to FMOD flag
+            rolloff_map = {
+                "linear": FMOD_MODE.THREED_LINEARROLLOFF,
+                "linearsquared": FMOD_MODE.THREED_LINEARSQUAREROLLOFF,
+                "inverse": FMOD_MODE.THREED_INVERSEROLLOFF,
+                "inversetapered": FMOD_MODE.THREED_INVERSETAPEREDROLLOFF,
+                "logarithmic": 0,  # Default FMOD behavior (no special flag)
+            }
+
+            if rolloff_mode not in rolloff_map:
+                logger.error(f"Invalid rolloff mode: {rolloff_mode}")
+                return False
+
+            # Get current channel mode
+            current_mode = source.channel.mode
+
+            # Clear existing rolloff flags
+            rolloff_flags = (
+                FMOD_MODE.THREED_LINEARROLLOFF |
+                FMOD_MODE.THREED_LINEARSQUAREROLLOFF |
+                FMOD_MODE.THREED_INVERSEROLLOFF |
+                FMOD_MODE.THREED_INVERSETAPEREDROLLOFF
+            )
+            new_mode = current_mode & ~rolloff_flags
+
+            # Add new rolloff flag
+            if rolloff_map[rolloff_mode]:
+                new_mode |= rolloff_map[rolloff_mode]
+
+            source.channel.mode = new_mode
+            logger.info(f"Set rolloff of '{source_id}' to {rolloff_mode}")
+            return True
+
+        except Exception as e:
+            logger.error(f"Failed to set rolloff for '{source_id}': {e}")
             return False
 
     def pause_all(self) -> None:
@@ -875,7 +1055,7 @@ def main():
                         logger.error("PLAY called before INIT")
                         continue
 
-                    # PLAY <source_id> <x> <y> <z> <volume> <looping>
+                    # PLAY <source_id> <x> <y> <z> <volume> <looping> [bypass_master] [min_dist] [max_dist]
                     if len(parts) < 2:
                         print("ERROR INVALID_ARGS missing source_id", flush=True)
                         logger.error(f"PLAY: Invalid args: {parts}")
@@ -887,9 +1067,12 @@ def main():
                     z = float(parts[4]) if len(parts) > 4 else 0.0
                     volume = float(parts[5]) if len(parts) > 5 else 1.0
                     looping = parts[6].lower() == "true" if len(parts) > 6 else False
+                    bypass_master = parts[7].lower() == "true" if len(parts) > 7 else False
+                    min_dist = float(parts[8]) if len(parts) > 8 else 1.0
+                    max_dist = float(parts[9]) if len(parts) > 9 else 100.0
 
-                    if manager.play_sound(source_id, x, y, z, volume, looping):
-                        print(f"OK PLAYING {source_id} vol={volume:.2f} loop={looping}", flush=True)
+                    if manager.play_sound(source_id, x, y, z, volume, looping, min_dist, max_dist, bypass_master_volume=bypass_master):
+                        print(f"OK PLAYING {source_id} vol={volume:.2f} loop={looping} bypass={bypass_master} dist={min_dist}-{max_dist}", flush=True)
                     else:
                         print(f"ERROR PLAY_FAILED {source_id} not_loaded_or_error", flush=True)
 
@@ -1091,6 +1274,44 @@ def main():
                     else:
                         print(f"ERROR UPDATEPOS_FAILED {source_id} not_found_or_not_3d", flush=True)
 
+                elif cmd == "SETDISTANCE":
+                    if not manager:
+                        print("ERROR NOT_INITIALIZED", flush=True)
+                        continue
+
+                    # SETDISTANCE <source_id> <min_distance> <max_distance>
+                    if len(parts) < 4:
+                        print("ERROR INVALID_ARGS missing source_id min_distance max_distance", flush=True)
+                        continue
+
+                    source_id = parts[1]
+                    min_dist = float(parts[2])
+                    max_dist = float(parts[3])
+
+                    if manager.set_source_distance(source_id, min_dist, max_dist):
+                        print(f"OK SETDISTANCE {source_id} {min_dist:.2f}-{max_dist:.2f}", flush=True)
+                    else:
+                        print(f"ERROR SETDISTANCE_FAILED {source_id} not_found_or_not_3d", flush=True)
+
+                elif cmd == "SETROLLOFF":
+                    if not manager:
+                        print("ERROR NOT_INITIALIZED", flush=True)
+                        continue
+
+                    # SETROLLOFF <source_id> <mode>
+                    # mode: linear, logarithmic, linearsquared, inverse, inversetapered
+                    if len(parts) < 3:
+                        print("ERROR INVALID_ARGS missing source_id mode", flush=True)
+                        continue
+
+                    source_id = parts[1]
+                    rolloff_mode = parts[2].lower()
+
+                    if manager.set_source_rolloff(source_id, rolloff_mode):
+                        print(f"OK SETROLLOFF {source_id} {rolloff_mode}", flush=True)
+                    else:
+                        print(f"ERROR SETROLLOFF_FAILED {source_id} invalid_mode_or_not_3d", flush=True)
+
                 elif cmd == "DEBUG":
                     # DEBUG <on|off> - toggle debug logging
                     if len(parts) > 1:
@@ -1100,6 +1321,14 @@ def main():
                     else:
                         current = logging.getLogger().level == logging.DEBUG
                         print(f"OK DEBUG {'ON' if current else 'OFF'}", flush=True)
+
+                elif cmd == "RESET":
+                    if not manager:
+                        print("ERROR NOT_INITIALIZED", flush=True)
+                        continue
+
+                    manager.reset()
+                    print("OK RESET", flush=True)
 
                 elif cmd == "QUIT":
                     print("OK GOODBYE", flush=True)

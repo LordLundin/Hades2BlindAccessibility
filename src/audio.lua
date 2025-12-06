@@ -135,7 +135,7 @@ function AudioManager:load(source_id, filename, is_3d)
     return result
 end
 
-function AudioManager:play(source_id, x, y, z, volume, looping)
+function AudioManager:play(source_id, x, y, z, volume, looping, bypass_master, min_dist, max_dist)
     rom.log.info("AudioManager:play() - BEGIN")
     rom.log.info("  source_id: " .. tostring(source_id))
 
@@ -144,14 +144,20 @@ function AudioManager:play(source_id, x, y, z, volume, looping)
     z = z or 0.0
     volume = volume or 1.0
     looping = looping or false
+    bypass_master = bypass_master or false
+    min_dist = min_dist or 1.0
+    max_dist = max_dist or 100.0
 
     rom.log.info("  position: " .. string.format("(%.2f, %.2f, %.2f)", x, y, z))
     rom.log.info("  volume: " .. tostring(volume))
     rom.log.info("  looping: " .. tostring(looping))
+    rom.log.info("  bypass_master: " .. tostring(bypass_master))
+    rom.log.info("  distance: " .. tostring(min_dist) .. "-" .. tostring(max_dist))
 
     local looping_str = looping and "true" or "false"
-    local command = string.format("PLAY %s %.2f %.2f %.2f %.2f %s",
-        source_id, x, y, z, volume, looping_str)
+    local bypass_str = bypass_master and "true" or "false"
+    local command = string.format("PLAY %s %.2f %.2f %.2f %.2f %s %s %.2f %.2f",
+        source_id, x, y, z, volume, looping_str, bypass_str, min_dist, max_dist)
     rom.log.info("  Full PLAY command: " .. command)
 
     local result = self:send_command(command)
@@ -196,17 +202,21 @@ function AudioManager:set_master_volume(volume)
     return self:send_command(string.format("VOLUME %.2f", volume))
 end
 
-function AudioManager:set_listener_position(x, y, z, forward_x, forward_y, forward_z)
+function AudioManager:set_listener_position(x, y, z, forward_x, forward_y, forward_z, up_x, up_y, up_z)
     -- Set listener (player) position and optionally orientation in 3D space
     -- This is used for 3D spatial audio positioning with HRTF binaural processing
+    -- IMPORTANT: forward and up vectors must be perpendicular!
     x = x or 0.0
     y = y or 0.0
     z = z or 0.0
 
     if forward_x and forward_y and forward_z then
-        -- Include orientation
-        return self:send_command(string.format("LISTENER %.2f %.2f %.2f %.2f %.2f %.2f",
-            x, y, z, forward_x, forward_y, forward_z))
+        -- Include orientation (with up vector if provided)
+        up_x = up_x or 0.0
+        up_y = up_y or 0.0
+        up_z = up_z or 1.0  -- Default up is Z-axis (perpendicular to XY plane)
+        return self:send_command(string.format("LISTENER %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f",
+            x, y, z, forward_x, forward_y, forward_z, up_x, up_y, up_z))
     else
         -- Position only
         return self:send_command(string.format("LISTENER %.2f %.2f %.2f", x, y, z))
@@ -221,6 +231,24 @@ function AudioManager:update_source_position(source_id, x, y, z)
     return self:send_command(string.format("UPDATEPOS %s %.2f %.2f %.2f", source_id, x, y, z))
 end
 
+function AudioManager:set_distance(source_id, min_dist, max_dist)
+    -- Set the 3D distance parameters for a playing sound
+    -- min_dist: Distance at which sound is at full volume
+    -- max_dist: Distance at which sound reaches minimum volume (silence for linear rolloff)
+    min_dist = min_dist or 1.0
+    max_dist = max_dist or 100.0
+    return self:send_command(string.format("SETDISTANCE %s %.2f %.2f", source_id, min_dist, max_dist))
+end
+
+function AudioManager:set_rolloff(source_id, mode)
+    -- Set the rolloff mode for a 3D sound
+    -- mode: "linear", "logarithmic", "linearsquared", "inverse", "inversetapered"
+    -- linear: Volume decreases linearly, reaches silence at max_distance (clearest for accessibility)
+    -- logarithmic: Default FMOD behavior, more realistic but harder to judge distance
+    mode = mode or "linear"
+    return self:send_command(string.format("SETROLLOFF %s %s", source_id, mode))
+end
+
 function AudioManager:update()
     return self:send_command("UPDATE")
 end
@@ -233,6 +261,36 @@ function AudioManager:resume()
     return self:send_command("RESUME")
 end
 
+function AudioManager:reset()
+    rom.log.info("AudioManager:reset() - Killing and restarting audio process")
+
+    -- Kill the current process
+    if self.process then
+        self:send_command("QUIT")
+        self.process:close()
+        self.process = nil
+    end
+
+    -- Small delay to ensure process is dead
+    -- Note: Can't use wait() here as this isn't a coroutine
+
+    -- Restart the process
+    local cmd = string.format('cmd /c "%s 2> %s"', self.manager_exe, self.log_path)
+    self.process = io.popen(cmd, "w")
+
+    if not self.process then
+        rom.log.error("AudioManager:reset() - Failed to restart process")
+        return false
+    end
+
+    -- Reinitialize FMOD
+    local init_cmd = string.format("INIT 64 %d", self.driver)
+    local result = self:send_command(init_cmd)
+
+    rom.log.info("AudioManager:reset() - Process restarted, INIT result: " .. tostring(result))
+    return result
+end
+
 function AudioManager:shutdown()
     if self.process then
         self:send_command("QUIT")
@@ -242,8 +300,8 @@ function AudioManager:shutdown()
     end
 end
 
--- Global audio manager instance
-public.audio_manager = nil
+-- Global audio manager instance (preserve existing on hot-reload)
+public.audio_manager = public.audio_manager or nil
 
 -- Initialize audio manager on mod load
 local function init_audio()
@@ -385,6 +443,27 @@ public.audio = {
     update_source_position = function(...)
         if public.audio_manager then
             return public.audio_manager:update_source_position(...)
+        end
+        return false
+    end,
+
+    set_distance = function(...)
+        if public.audio_manager then
+            return public.audio_manager:set_distance(...)
+        end
+        return false
+    end,
+
+    set_rolloff = function(...)
+        if public.audio_manager then
+            return public.audio_manager:set_rolloff(...)
+        end
+        return false
+    end,
+
+    reset = function()
+        if public.audio_manager then
+            return public.audio_manager:reset()
         end
         return false
     end,
