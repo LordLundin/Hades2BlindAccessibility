@@ -75,23 +75,53 @@ OnControlPressed { "AdvancedTooltip", function(triggerArgs)
 	end
 end }
 
+-- DEBUG BINDINGS (commented out for production - raycast enabled by default now)
+-- Uncomment these for development/testing:
+--[[
 -- Manual reload trigger (use ItemPin/Forget-Me-Not key during gameplay to reload the mod)
 OnControlPressed { "ItemPin", function(triggerArgs)
 	-- Only reload if not in a menu screen
 	if not AreScreensActive() then
-		rom.log.info("Manual reload triggered")
+		rom.log.info("Manual reload triggered - resetting audio system first")
+
+		-- Reset enemy playback state before audio reset
+		if enemy_playback and enemy_playback.Reset then
+			enemy_playback.Reset()
+		end
+
+		-- Reset raycast state before audio reset
+		if raycast and raycast.Reset then
+			raycast.Reset()
+		end
+
+		-- Reset audio system (kills and restarts audio manager)
+		if public.audio and public.audio.reset then
+			public.audio.reset()
+		end
+
+		-- Now reload the lua modules
 		import 'reload.lua'
 		import 'screendata.lua'
-		rom.tolk.output("Mod reloaded", true)
+		rom.tolk.output("Mod and audio reloaded", true)
 	end
 end }
 
--- TEST: Raycast test (use Rarify key during gameplay)
+-- Rarify key: Toggle raycast only
 OnControlPressed { "Rarify", function(triggerArgs)
-	if raycast and raycast.Test then
-		raycast.Test()
+	rom.log.info("===== RARIFY KEY PRESSED =====")
+	-- Toggle raycast only
+	if raycast and raycast.Toggle then
+		raycast.Toggle()
 	end
 end }
+
+-- Debug key: Dump object info near player (use Gift key)
+OnControlPressed { "Gift", function(triggerArgs)
+	if OnDebugDumpObjects then
+		OnDebugDumpObjects()
+	end
+end }
+--]]
 
 modutil.mod.Path.Wrap("TraitTrayScreenShowCategory", function(baseFunc, screen, categoryIndex, args)
 	if wrap_TraitTrayScreenShowCategory then
@@ -364,5 +394,19 @@ modutil.mod.Path.Wrap("IsRarityForcedCommon", function(baseFunc, name, args)
 
 	return false
 end)
+
+-- DEBUG: StartRoom wrap (commented out - no longer used for enemy tracking)
+--[[
+modutil.mod.Path.Wrap("StartRoom", function(baseFunc, currentRun, currentRoom)
+	rom.log.info("===== STARTROOM WRAP IN READY.LUA =====")
+	local ret = baseFunc(currentRun, currentRoom)
+	if wrap_StartRoom then
+		wrap_StartRoom(function() end)  -- Dummy baseFunc since we already called it
+	else
+		rom.log.info("wrap_StartRoom not defined yet")
+	end
+	return ret
+end)
+--]]
 
 setupData()

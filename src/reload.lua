@@ -8,10 +8,6 @@
 -- Create public table for shared state (required by audio module)
 public = public or {}
 
--- Import the fear module for Fear level announcements
----@module 'fear'
-fear = import 'fear.lua'
-
 -- Import audio module for sound playback (creates public.audio)
 ---@module 'audio'
 audio = import 'audio.lua'
@@ -19,6 +15,10 @@ audio = import 'audio.lua'
 -- Import raycast module for wall detection experiments
 ---@module 'raycast'
 raycast = import 'raycast.lua'
+
+-- Import enemy_playback module for 3D spatial enemy audio tracking
+---@module 'enemy_playback'
+enemy_playback = import 'enemy_playback.lua'
 
 -- Fallback function in case CollapseTableOrderedByKeys doesn't exist
 function CollapseTableOrderedByKeys(tableArg)
@@ -2389,6 +2389,24 @@ function OnCodexPress()
 				for i, id in ipairs(zeusDropIds) do
 					if IsUseable({Id = id}) then
 						table.insert(rewardsTable, { Name = "Zeus Magic Restoration", ObjectId = id })
+					end
+				end
+			end
+			-- Add Hound Mana Restoration (ManaDropMinorHound) - from Hecate's hound familiar
+			local houndDropIds = GetIdsByType({ Name = "ManaDropMinorHound" })
+			if houndDropIds then
+				for i, id in ipairs(houndDropIds) do
+					if IsUseable({Id = id}) then
+						table.insert(rewardsTable, { Name = "Hound Magic Restoration", ObjectId = id })
+					end
+				end
+			end
+			-- Add generic Mana Drops (ManaDrop) - general magic restoration pickups
+			local manaDropIds = GetIdsByType({ Name = "ManaDrop" })
+			if manaDropIds then
+				for i, id in ipairs(manaDropIds) do
+					if IsUseable({Id = id}) then
+						table.insert(rewardsTable, { Name = "Magic Restoration", ObjectId = id })
 					end
 				end
 			end
@@ -4944,6 +4962,103 @@ function wrap_MouseOverBounty(button)
 	end
 end
 
+-- Initialize enemy audio tracking (but don't start thread yet - need game session)
+if enemy_playback then
+	rom.log.info("Initializing enemy audio tracking...")
+	enemy_playback.Init()
+	rom.log.info("Enemy audio tracking initialized (will start when in-game)")
+end
 
+-- Auto-start raycast wall detection (enabled by default)
+if raycast and raycast.Toggle then
+	rom.log.info("Auto-starting raycast wall detection...")
+	raycast.Toggle()
+end
 
+-- DEBUG: wrap_StartRoom (commented out - no longer used)
+--[[
+function wrap_StartRoom(baseFunc, ...)
+	rom.log.info("===== WRAP_STARTROOM FIRED =====")
+	return baseFunc(...)
+end
+--]]
+
+-- Debug function to dump object info (triggered by Gift key)
+function OnDebugDumpObjects()
+	rom.log.info("===== DEBUG DUMP OBJECTS =====")
+	rom.tolk.output("Dumping objects to log", true)
+
+	-- Helper to dump a table fully
+	local function dumpTable(tbl, prefix)
+		prefix = prefix or ""
+		for k, v in pairs(tbl) do
+			if type(v) == "table" then
+				local vStr = "{"
+				for vk, vv in pairs(v) do
+					if type(vv) ~= "table" and type(vv) ~= "function" then
+						vStr = vStr .. tostring(vk) .. "=" .. tostring(vv) .. ", "
+					end
+				end
+				vStr = vStr .. "}"
+				rom.log.info(prefix .. "[" .. tostring(k) .. "] = " .. vStr)
+			else
+				rom.log.info(prefix .. "[" .. tostring(k) .. "] = " .. tostring(v))
+			end
+		end
+	end
+
+	-- Dump ALL MapState tables
+	if MapState then
+		rom.log.info("=== MapState (ALL) ===")
+		for key, value in pairs(MapState) do
+			if type(value) == "table" then
+				local count = 0
+				for _ in pairs(value) do count = count + 1 end
+				rom.log.info("--- MapState." .. tostring(key) .. " (" .. count .. " items) ---")
+				dumpTable(value, "  ")
+			else
+				rom.log.info("MapState." .. tostring(key) .. " = " .. tostring(value))
+			end
+		end
+	end
+
+	-- Dump ActiveEnemies
+	if ActiveEnemies then
+		rom.log.info("=== ActiveEnemies ===")
+		dumpTable(ActiveEnemies, "  ")
+	end
+
+	-- Dump CurrentRoom (ALL fields)
+	if CurrentRun and CurrentRun.CurrentRoom then
+		local room = CurrentRun.CurrentRoom
+		rom.log.info("=== CurrentRoom (ALL) ===")
+		rom.log.info("  Name: " .. tostring(room.Name))
+		for k, v in pairs(room) do
+			if type(v) == "table" then
+				local vStr = "{"
+				for vk, vv in pairs(v) do
+					if type(vv) ~= "table" and type(vv) ~= "function" then
+						vStr = vStr .. tostring(vk) .. "=" .. tostring(vv) .. ", "
+					end
+				end
+				vStr = vStr .. "}"
+				rom.log.info("  " .. tostring(k) .. " = " .. vStr)
+			elseif type(v) ~= "function" then
+				rom.log.info("  " .. tostring(k) .. " = " .. tostring(v))
+			end
+		end
+	end
+
+	-- Dump hero location
+	if CurrentRun and CurrentRun.Hero then
+		local heroLoc = GetLocation({ Id = CurrentRun.Hero.ObjectId })
+		if heroLoc then
+			rom.log.info("=== Hero Location ===")
+			rom.log.info("  X=" .. tostring(heroLoc.X) .. " Y=" .. tostring(heroLoc.Y))
+		end
+	end
+
+	rom.log.info("===== END DEBUG DUMP =====")
+	rom.tolk.output("Dump complete - check LogOutput.log", true)
+end
 

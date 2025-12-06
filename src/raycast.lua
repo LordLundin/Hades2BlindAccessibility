@@ -353,4 +353,13 @@ function raycast.Test()
 	raycast.Toggle()
 end
 
+-- Full reset - clears all state for audio manager restart
+function raycast.Reset()
+	rom.log.info("raycast.Reset() - Clearing all state")
+	raycastActive = false
+	raycastThread = nil
+	audioLoaded = false
+	rom.log.info("Raycast: State cleared, will reinitialize on next Toggle()")
+end
+
 return raycast
